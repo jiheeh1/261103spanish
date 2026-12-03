@@ -37,6 +37,10 @@
     details.card summary { cursor: pointer; font-weight: 600; }
     details.card .form { margin: 12px 0 0; }
     #f-q { flex: 1; min-width: 180px; }
+    .gemini h2 { margin: 0 0 6px; font-size: 1rem; }
+    .gemini .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+    #g-key { flex: 1; min-width: 220px; }
+    .ok { color: #1e7e46; }
 </style>
 </head>
 <body>
@@ -53,6 +57,19 @@
     </div>
 
     <div id="app" style="display:none">
+        <section class="card gemini">
+            <h2>Gemini API 설정</h2>
+            <p class="msg">키는 <b>이 브라우저에만</b> 저장됩니다. 사이트 코드나 Firestore에는 올라가지 않습니다. 다른 컴퓨터·브라우저에서는 다시 넣어야 합니다.</p>
+            <div class="row">
+                <input id="g-key" type="password" placeholder="Gemini API 키 붙여 넣기" autocomplete="off" spellcheck="false">
+                <button id="g-save" class="primary">저장</button>
+                <button id="g-test">연결 테스트</button>
+                <button id="g-del">키 삭제</button>
+            </div>
+            <p class="msg">조교 모델: <code id="g-model-text"></code> · 이미지 모델: <code id="g-model-image"></code></p>
+            <p id="g-status" class="msg"></p>
+        </section>
+
         <div class="tabs">
             <button class="tab active" data-tab="input">지식 창고 <span id="n-input"></span></button>
             <button class="tab" data-tab="output">결과물 <span id="n-output"></span></button>
@@ -279,6 +296,55 @@ $('o-save').onclick = async () => {
     ['o-title', 'o-type', 'o-sources', 'o-body'].forEach((id) => $(id).value = '');
     $('o-msg').textContent = '저장했습니다.';
     loadOutput();
+};
+
+// ---- Gemini API 설정 (키는 이 브라우저의 localStorage 에만 둔다. 사이트 코드·Firestore 에 넣지 않는다) ----
+const GEMINI_KEY_STORE = 'knowledgeAdmin.geminiApiKey';
+const GEMINI_MODELS = { text: 'gemini-3.5-flash-lite', image: 'gemini-3.1-flash-lite-image' };
+const GEMINI_API = 'https://generativelanguage.googleapis.com/v1beta';
+$('g-model-text').textContent = GEMINI_MODELS.text;
+$('g-model-image').textContent = GEMINI_MODELS.image;
+
+function getGeminiKey() { try { return localStorage.getItem(GEMINI_KEY_STORE) || ''; } catch { return ''; } }
+function geminiStatus(text, cls = 'msg') { $('g-status').className = cls; $('g-status').textContent = text; }
+function showGeminiKeyState() {
+    const k = getGeminiKey();
+    geminiStatus(k ? `저장된 키가 있습니다 (끝 4자리 …${k.slice(-4)}).` : '저장된 키가 없습니다.');
+}
+showGeminiKeyState();
+
+$('g-save').onclick = () => {
+    const k = $('g-key').value.trim();
+    if (!k) return geminiStatus('키를 붙여 넣은 뒤 저장을 눌러 주세요.', 'err');
+    try { localStorage.setItem(GEMINI_KEY_STORE, k); } catch { return geminiStatus('이 브라우저에서는 저장할 수 없습니다 (시크릿 창이거나 저장이 막혀 있습니다).', 'err'); }
+    $('g-key').value = '';
+    showGeminiKeyState();
+};
+$('g-del').onclick = () => {
+    if (!getGeminiKey()) return showGeminiKeyState();
+    if (!confirm('이 브라우저에 저장된 Gemini API 키를 지울까요?')) return;
+    try { localStorage.removeItem(GEMINI_KEY_STORE); } catch {}
+    $('g-key').value = '';
+    showGeminiKeyState();
+};
+// 연결 테스트: 두 모델의 정보만 조회한다 (글·이미지를 만들지 않으므로 사용량이 들지 않는다)
+$('g-test').onclick = async () => {
+    const k = $('g-key').value.trim() || getGeminiKey();
+    if (!k) return geminiStatus('먼저 키를 넣어 주세요.', 'err');
+    geminiStatus('확인하는 중…');
+    const results = [];
+    for (const [label, model] of [['조교 모델', GEMINI_MODELS.text], ['이미지 모델', GEMINI_MODELS.image]]) {
+        try {
+            const r = await fetch(`${GEMINI_API}/models/${model}`, { headers: { 'x-goog-api-key': k } });
+            if (r.ok) { results.push(`${label} ${model}: 연결됨`); continue; }
+            const msg = (await r.json().catch(() => ({})))?.error?.message || '';
+            const why = (r.status === 400 && /api key/i.test(msg)) || r.status === 401 || r.status === 403 ? '키가 맞지 않거나 이 사이트에서 쓰도록 허용되지 않았습니다'
+                : r.status === 404 ? '이 이름의 모델을 찾지 못했습니다'
+                : r.status === 429 ? '사용 한도를 넘었습니다' : `오류 ${r.status}`;
+            results.push(`${label} ${model}: 실패 (${why})`);
+        } catch { results.push(`${label} ${model}: 실패 (인터넷 연결을 확인해 주세요)`); }
+    }
+    geminiStatus(results.join(' / '), results.every((x) => x.endsWith('연결됨')) ? 'ok' : 'err');
 };
 </script>
 </body>
