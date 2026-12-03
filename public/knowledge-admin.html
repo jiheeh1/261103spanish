@@ -50,6 +50,11 @@
     .bubble.note { justify-self: center; color: var(--muted); font-size: .8rem; padding: 2px 8px; }
     #c-input { min-height: 90px; }
     .gen-img { display: block; max-width: 100%; border-radius: 8px; border: 1px solid var(--border); margin: 8px 0; }
+    .mk-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 6px; margin-top: 8px; }
+    .mk-card textarea { min-height: 70px; }
+    .mk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; margin-top: 8px; }
+    .thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+    .thumbs img { width: 140px; border-radius: 6px; border: 1px solid var(--border); }
     #g-key { flex: 1; min-width: 220px; }
     .ok { color: #1e7e46; }
 </style>
@@ -103,6 +108,28 @@
         </section>
 
         <section id="panel-output" class="panel">
+            <details class="card" id="m-box">
+                <summary>이미지 만들기 (카드뉴스·수업 슬라이드)</summary>
+                <div class="form">
+                    <div>
+                        <span class="msg">근거 자료</span> <span id="m-src-n" class="msg"></span>
+                        <div class="row"><input id="m-src-q" placeholder="자료 찾기 (제목·id)"><button id="m-src-none">모두 풀기</button></div>
+                        <div id="m-src-list" class="src-list"></div>
+                    </div>
+                    <div class="row">
+                        <label class="msg">형식 <select id="m-format"><option>카드뉴스</option><option>수업 슬라이드</option></select></label>
+                        <label class="msg">장수 <input id="m-count" type="number" min="1" max="10" value="5" style="width:70px"></label>
+                        <label class="msg">스타일 <select id="m-style">
+                            <option>깔끔한 플랫 일러스트</option><option>미니멀 인포그래픽</option><option>부드러운 수채화풍</option>
+                            <option>손그림 노트 느낌</option><option>칠판과 분필 느낌</option>
+                        </select></label>
+                    </div>
+                    <input id="m-title" placeholder="제목 (첫 장에 들어갑니다)" maxlength="40">
+                    <input id="m-style-extra" placeholder="스타일 추가 설명 (선택, 예: 파란색 위주, 밝은 분위기)" maxlength="120">
+                    <div class="row"><button id="m-start" class="primary">이미지 생성</button><span id="m-msg" class="msg"></span></div>
+                </div>
+                <div id="m-work"></div>
+            </details>
             <details class="card">
                 <summary>직접 추가하기</summary>
                 <div class="form">
@@ -236,6 +263,7 @@ async function loadInput() {
     fillOptions('f-category', 'category');
     renderInput();
     renderChatSources();
+    renderSources(MK_PICK);
 }
 function fillOptions(selId, tagKey) {
     const sel = $(selId);
@@ -285,6 +313,7 @@ async function publishButton(id, d, published) {
                 if (mark) { alert(`아직 손질이 끝나지 않은 표시가 있어 게시하지 않습니다: "${mark[0]}…"\n초고를 고친 뒤 Claude Code에서 /draft save 로 다시 올려 주세요.`); return; }
                 if (d.type === '사용 기록') { alert('사용 기록은 사이트에 게시하지 않습니다.'); return; }
                 if (d.type === '조교 조언' || d.type === '조교 대화') { alert(`${d.type}는 교수님 참고용이라 사이트에 게시하지 않습니다.`); return; }
+                if (d.images?.length) { alert('이미지 묶음은 사이트의 글로 게시되지 않습니다. 이미지를 내려받아 쓰세요.'); return; }
                 if (d.type === '평가문항' && !confirm('평가문항에는 정답이 들어 있습니다. 누구나 볼 수 있게 게시할까요?')) return;
                 if (!confirm(`"${d.title}"을(를) 공개 사이트에 게시합니다. 누구나 읽을 수 있습니다. 사실·인용·학생 정보를 확인하셨나요?`)) return;
                 await setDoc(doc(db, 'public_posts', id), {
@@ -324,6 +353,7 @@ async function loadOutput() {
             el('h3', { text: `${d.title || '(제목 없음)'}${published ? ' · 사이트에 게시됨' : ''}` }),
             el('p', { text: `${d.type || ''} · 근거: ${(d.sourceIds || []).join(', ') || '없음'} · ${fmtDate(d.updatedAt || d.createdAt)}`, cls: 'msg' }),
             ...(review ? [el('p', { text: review, cls: 'msg' })] : []),
+            ...(d.images?.length ? [imageThumbs(d.images, d.title)] : []),
             ...buttons, ' ', await publishButton(s.id, d, published), ' ', del, body
         ]));
     }
@@ -530,22 +560,25 @@ const chat = { turns: [], used: new Set(), lastIds: '', busy: false, saved: fals
 const CHAT_DOC_BUDGET = 120000; // 근거 자료 본문을 모두 합쳐 이 글자 수 안에서 보낸다
 
 function chatMsg(text, cls = 'msg') { $('c-msg').className = cls; $('c-msg').textContent = text; }
-function renderChatSources() {
-    const q = $('c-src-q').value.trim().toLowerCase();
-    const list = $('c-src-list');
+// 근거 자료 고르기 (조교와 대화, 이미지 만들기가 함께 쓴다)
+function renderSources(p) {
+    const q = $(p.q).value.trim().toLowerCase();
+    const list = $(p.list);
     list.replaceChildren();
-    [...chatSel].forEach((id) => { if (!inputDocs.some((d) => d.id === id)) chatSel.delete(id); });
+    [...p.sel].forEach((id) => { if (!inputDocs.some((d) => d.id === id)) p.sel.delete(id); });
+    const count = () => { $(p.count).textContent = `(${p.sel.size}편 고름)`; };
     inputDocs.filter((d) => !q || `${d.id} ${d.title || ''}`.toLowerCase().includes(q)).forEach((d) => {
         const cb = el('input');
         cb.type = 'checkbox';
-        cb.checked = chatSel.has(d.id);
-        cb.onchange = () => { cb.checked ? chatSel.add(d.id) : chatSel.delete(d.id); showChatSourceCount(); };
+        cb.checked = p.sel.has(d.id);
+        cb.onchange = () => { cb.checked ? p.sel.add(d.id) : p.sel.delete(d.id); count(); };
         list.appendChild(el('label', {}, [cb, `${d.id} · ${d.title || d.source_file || ''}`, el('span', { text: d.tags?.format || '', cls: 'tag' })]));
     });
     if (!inputDocs.length) list.appendChild(el('p', { text: '지식 창고에 자료가 없습니다.', cls: 'msg' }));
-    showChatSourceCount();
+    count();
 }
-function showChatSourceCount() { $('c-src-n').textContent = `(${chatSel.size}편 고름)`; }
+const CHAT_PICK = { q: 'c-src-q', list: 'c-src-list', count: 'c-src-n', sel: chatSel };
+function renderChatSources() { renderSources(CHAT_PICK); }
 $('c-src-q').oninput = renderChatSources;
 $('c-src-all').onclick = () => { $('c-src-list').querySelectorAll('input[type=checkbox]').forEach((cb) => { cb.checked = true; cb.onchange(); }); };
 $('c-src-none').onclick = () => { chatSel.clear(); renderChatSources(); };
@@ -682,6 +715,281 @@ ${chatTranscript()}`);
     }
     chat.busy = false; renderChat();
 };
+
+// ---- 이미지 만들기 (결과물 탭) ----
+// ① 조교가 근거 자료로 카드 문구를 쓰고 ② 교수님이 문구를 고친 뒤 ③ 이미지 모델이 문구 그대로 그리고
+// ④ 조교 모델이 그림 속 글자를 읽어 문구와 같은지 확인한 뒤 ⑤ Output 에 자동 저장한다.
+const MK_PICK = { q: 'm-src-q', list: 'm-src-list', count: 'm-src-n', sel: new Set() };
+$('m-src-q').oninput = () => renderSources(MK_PICK);
+$('m-src-none').onclick = () => { MK_PICK.sel.clear(); renderSources(MK_PICK); };
+const MK_FORMATS = {
+    '카드뉴스': { heading: 18, body: 60, ratio: '1:1', shape: 'square 1:1 social media card-news image', bodyRule: 'body 는 한두 문장으로 씁니다.' },
+    '수업 슬라이드': { heading: 25, body: 90, ratio: '16:9', shape: 'widescreen 16:9 lecture slide', bodyRule: 'body 는 줄바꿈으로 나눈 2~3줄 요점으로 씁니다.' }
+};
+const OUTPUT_IMAGE_BUDGET = 800000; // Firestore 문서 하나는 약 1MB까지라 이미지를 모두 합쳐 이 글자 수 안으로 줄여 저장한다
+let mk = null; // 지금 만드는 이미지 묶음
+
+function mkMsg(text, cls = 'msg') { $('m-msg').className = cls; $('m-msg').textContent = text; }
+function normText(s) { return String(s || '').normalize('NFC').replace(/[\s"'“”‘’`·•∙\-–—_.,!?:;()[\]{}…~]/g, '').toLowerCase(); }
+
+$('m-start').onclick = async () => {
+    if (mk?.busy) return;
+    const docs = inputDocs.filter((d) => MK_PICK.sel.has(d.id));
+    const format = $('m-format').value;
+    const n = Math.min(10, Math.max(1, parseInt($('m-count').value, 10) || 1));
+    const title = $('m-title').value.trim();
+    const style = [$('m-style').value, $('m-style-extra').value.trim()].filter(Boolean).join(', ');
+    if (!docs.length) return mkMsg('근거 자료를 하나 이상 골라 주세요.', 'err');
+    if (!title) return mkMsg('제목을 넣어 주세요.', 'err');
+    if (mk?.cards?.length && !mk.saved && !confirm('지금 만들던 문구가 사라집니다. 새로 시작할까요?')) return;
+    mk = { format, n, title, style, ids: docs.map((d) => d.id), cards: [], note: '', stage: 'writing', busy: true, docRef: null, saved: false };
+    mkMsg('');
+    renderMk();
+    try { await writeCardCopy(docs); mk.stage = 'edit'; }
+    catch (e) { mk.stage = 'error'; mk.error = e.message; }
+    mk.busy = false;
+    renderMk();
+};
+
+async function writeCardCopy(docs) {
+    const f = MK_FORMATS[mk.format];
+    const per = Math.min(40000, Math.floor(CHAT_DOC_BUDGET / docs.length));
+    const prompt = `교수님이 [자료]로 ${mk.format} ${mk.n}장을 만들려고 합니다. 각 장에 들어갈 문구를 써 주세요.
+- 제목: "${mk.title}". 첫 장은 이 제목을 heading 으로 그대로 쓰는 표지입니다.
+- heading 은 ${f.heading}자 이내, body 는 ${f.body}자 이내로 씁니다. ${f.bodyRule}
+- 문구는 [자료]에 있는 내용만 씁니다. 자료에 없는 사실·수치·인용·학자 이름은 넣지 않습니다.
+- 문구는 그림 속에 그대로 들어가므로 "[확인 필요]" 같은 표시를 문구에 넣지 않습니다. 자료가 모자라 ${mk.n}장을 채울 수 없으면 장수를 줄이고 그 이유를 note 에 씁니다. 교수님이 확인해야 할 점도 note 에 씁니다.
+- sources 에는 그 장의 근거 자료 id를 적습니다.
+- visual 에는 그 장의 문구를 돕는 그림을 영어 한 문장으로 묘사합니다. 그림에는 글자, 실존 인물, 학생, 로고를 넣지 않습니다.
+아래 JSON 형식으로만 답합니다.
+{"note":"교수님께 드리는 메모","cards":[{"heading":"","body":"","visual":"","sources":["id"]}]}
+
+[자료]
+${docs.map((d) => materialText(d, per)).join('\n\n---\n\n')}`;
+    const raw = geminiText(await geminiCall(GEMINI_MODELS.text, {
+        systemInstruction: { parts: [{ text: ASSISTANT_RULES }] },
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.3, responseMimeType: 'application/json' }
+    })).replace(/^```(?:json)?\s*|\s*```$/g, '');
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch { throw new Error('조교의 답을 읽지 못했습니다. 다시 눌러 주세요'); }
+    const cards = (Array.isArray(parsed.cards) ? parsed.cards : []).slice(0, mk.n).map((c) => ({
+        heading: String(c.heading || '').trim(), body: String(c.body || '').trim(), visual: String(c.visual || '').trim(),
+        sources: (Array.isArray(c.sources) ? c.sources : []).map(String).filter((id) => mk.ids.includes(id))
+    })).filter((c) => c.heading);
+    if (!cards.length) throw new Error('조교가 문구를 쓰지 못했습니다. 근거 자료를 바꿔 다시 눌러 주세요');
+    mk.cards = cards;
+    mk.note = String(parsed.note || '').trim();
+}
+
+function renderMk() {
+    const w = $('m-work');
+    w.replaceChildren();
+    $('m-start').disabled = !!mk?.busy;
+    if (!mk) return;
+    if (mk.stage === 'writing') return w.appendChild(el('p', { text: '① 조교가 근거 자료로 카드 문구를 쓰는 중입니다… (10~30초)', cls: 'msg' }));
+    if (mk.stage === 'error') return w.appendChild(el('p', { text: `문구를 받지 못했습니다: ${mk.error}`, cls: 'err' }));
+    if (mk.stage === 'edit') {
+        w.appendChild(el('h3', { text: `② 문구 확인 (${mk.format} ${mk.cards.length}장)` }));
+        w.appendChild(el('p', { text: '그림 속 글자는 아래 문구와 똑같이 들어갑니다. 고칠 곳을 고친 뒤 [이 문구로 그림 그리기]를 눌러 주세요.', cls: 'msg' }));
+        if (mk.note) w.appendChild(el('p', { text: `조교 메모: ${mk.note}`, cls: 'msg' }));
+        mk.cards.forEach((c, i) => {
+            const h = el('input');
+            h.value = c.heading; h.maxLength = 60; h.oninput = () => { c.heading = h.value; };
+            const b = el('textarea');
+            b.value = c.body; b.oninput = () => { c.body = b.value; };
+            const del = el('button', { text: '이 장 빼기' });
+            del.disabled = mk.cards.length === 1;
+            del.onclick = () => { mk.cards.splice(i, 1); renderMk(); };
+            w.appendChild(el('div', { cls: 'mk-card' }, [el('strong', { text: `${i + 1}장` }), h, b,
+                el('span', { text: `근거: ${c.sources.join(', ') || '(표시 없음)'}`, cls: 'msg' }), el('div', {}, [del])]));
+        });
+        const go = el('button', { text: '이 문구로 그림 그리기', cls: 'primary' });
+        go.onclick = drawAll;
+        const again = el('button', { text: '문구 다시 쓰기' });
+        again.onclick = () => $('m-start').onclick();
+        w.appendChild(el('div', { cls: 'row' }, [go, again]));
+        return;
+    }
+    w.appendChild(el('h3', { text: mk.stage === 'drawing' ? `③ 그림 그리는 중… (${mk.progress})` : `${mk.format} ${mk.cards.length}장: ${mk.title}` }));
+    if (mk.saveMsg) w.appendChild(el('p', { text: mk.saveMsg, cls: mk.saveErr ? 'err' : 'ok' }));
+    w.appendChild(el('p', { text: 'AI가 만든 이미지입니다. 그림 속 글자와 내용은 교수님이 꼭 직접 확인해 주세요. 글자 자동 확인도 AI가 읽은 것이라 틀릴 수 있습니다.', cls: 'msg' }));
+    const grid = el('div', { cls: 'mk-grid' });
+    mk.cards.forEach((c, i) => {
+        const items = [el('strong', { text: `${i + 1}장 · ${c.heading}` })];
+        if (c.img) {
+            const im = el('img', { cls: 'gen-img' });
+            im.src = c.img; im.alt = `${i + 1}장: ${c.heading}`;
+            const a = el('a', { text: '원본 내려받기' });
+            a.href = c.img; a.download = `${mk.title}-${i + 1}.png`;
+            items.push(im, a);
+        }
+        items.push(el('span', { text: c.status || '', cls: (c.textOk === false || (c.error && !c.img)) ? 'err' : 'msg' }));
+        if (mk.stage === 'done' && !mk.busy) {
+            const re = el('button', { text: '이 장 다시 그리기' });
+            re.onclick = () => redrawOne(i);
+            items.push(el('div', {}, [re]));
+        }
+        grid.appendChild(el('div', { cls: 'mk-card' }, items));
+    });
+    w.appendChild(grid);
+}
+
+async function drawAll() {
+    if (mk.busy) return;
+    mk.cards.forEach((c) => { c.heading = c.heading.trim(); c.body = c.body.trim(); });
+    const empty = mk.cards.findIndex((c) => !c.heading);
+    if (empty >= 0) return alert(`${empty + 1}장의 제목 문구가 비어 있습니다.`);
+    const mark = mk.cards.findIndex((c) => /\[[^\]]*(확인|필요|추가)[^\]]*\]/.test(`${c.heading} ${c.body}`));
+    if (mark >= 0) return alert(`${mark + 1}장 문구에 [확인 필요] 같은 표시가 있습니다. 그림에 그대로 들어가니 고치거나 지운 뒤 눌러 주세요.`);
+    mk.stage = 'drawing'; mk.busy = true;
+    for (let i = 0; i < mk.cards.length; i++) {
+        mk.progress = `${i + 1}/${mk.cards.length}장`;
+        mk.cards[i].status = '그리는 중…';
+        renderMk();
+        await drawCard(i);
+    }
+    mk.stage = 'done';
+    await saveMk();
+    mk.busy = false;
+    renderMk();
+}
+async function redrawOne(i) {
+    if (mk.busy) return;
+    mk.busy = true; mk.stage = 'drawing'; mk.progress = `${i + 1}장 다시`;
+    mk.cards[i].status = '그리는 중…';
+    renderMk();
+    await drawCard(i);
+    mk.stage = 'done';
+    await saveMk();
+    mk.busy = false;
+    renderMk();
+}
+
+// 한 장을 그리고 글자를 확인한다. 글자가 문구와 다르면 한 번 더 그린다.
+async function drawCard(i) {
+    const c = mk.cards[i];
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+            const img = await generateCardImage(c, i);
+            Object.assign(c, { img: img.src, small: null, error: '', status: '글자 확인 중…' });
+            renderMk();
+            c.textOk = await checkImageText(img, c);
+            if (c.textOk === true) { c.status = '글자 확인: 문구와 같습니다'; return; }
+            if (c.textOk === null) { c.status = '글자를 자동으로 확인하지 못했습니다. 직접 확인해 주세요'; return; }
+            c.status = '글자 확인: 문구와 다를 수 있습니다. 직접 확인하거나 다시 그려 주세요';
+        } catch (e) {
+            c.error = e.message;
+            if (!c.img) c.status = `그리지 못했습니다: ${e.message}`;
+        }
+        if (attempt === 1) { c.status = `${c.status} (한 번 더 그려 봅니다)`; renderMk(); }
+    }
+    if (c.img && c.textOk === false) c.status = '글자 확인: 문구와 다를 수 있습니다. 직접 확인하거나 다시 그려 주세요';
+}
+
+function imageFromResponse(data) {
+    const parts = data.candidates?.[0]?.content?.parts || [];
+    const img = parts.find((p) => p.inlineData?.data);
+    if (!img) {
+        const said = parts.map((p) => p.text || '').join(' ').trim();
+        throw new Error(said ? `이미지가 오지 않았습니다 (모델의 답: ${said.slice(0, 200)})` : '이미지가 오지 않았습니다');
+    }
+    const mime = img.inlineData.mimeType || 'image/png';
+    return { mime, data: img.inlineData.data, src: `data:${mime};base64,${img.inlineData.data}` };
+}
+async function generateCardImage(c, i) {
+    const f = MK_FORMATS[mk.format];
+    const prompt = `Create one ${f.shape} (image ${i + 1} of ${mk.cards.length} in a series). Visual style: ${mk.style}. Keep the same color palette, typography and layout across the series.
+The ONLY text in the image must be the Korean text below, reproduced exactly character for character with the same spelling, spacing, line breaks and punctuation. Do not translate it. Make it large, clear and legible.
+Heading: "${c.heading}"${c.body ? `\nBody: "${c.body}"` : ''}
+Do not add any other words, letters, numbers, logos, watermarks, signatures or captions. No real people's faces, no students, no school or company logos.
+Supporting illustration (no text in it): ${c.visual || 'a simple illustration of the idea in the text'}`;
+    const payload = {
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: f.ratio } }
+    };
+    try { return imageFromResponse(await geminiCall(GEMINI_MODELS.image, payload)); }
+    catch (e) {
+        if (!/^오류 400/.test(e.message)) throw e;
+        delete payload.generationConfig.imageConfig; // 비율 설정을 받지 않는 모델이면 비율은 지시문으로만 전한다
+        return imageFromResponse(await geminiCall(GEMINI_MODELS.image, payload));
+    }
+}
+// 그림 속 글자를 조교 모델이 읽어 문구와 비교한다. true 같음 / false 다름 / null 확인 못 함
+async function checkImageText(img, c) {
+    try {
+        const seen = normText(geminiText(await geminiCall(GEMINI_MODELS.text, {
+            contents: [{ role: 'user', parts: [{ inlineData: { mimeType: img.mime, data: img.data } },
+                { text: '이 이미지 안에 보이는 글자를 모두 보이는 그대로 옮겨 적어 주세요. 맞춤법을 고치지 말고, 설명 없이 글자만 출력합니다. 글자가 없으면 (없음)이라고만 씁니다.' }] }],
+            generationConfig: { temperature: 0 }
+        })));
+        return [c.heading, c.body].filter(Boolean).every((t) => seen.includes(normText(t)));
+    } catch { return null; }
+}
+
+// 저장용으로 이미지를 JPEG 로 줄인다 (maxChars 글자 안으로). 줄이지 못하면 빈 문자열
+function shrinkImage(src, maxChars) {
+    return new Promise((resolve) => {
+        const im = new Image();
+        im.onload = () => {
+            let w = Math.min(im.naturalWidth, 1080), q = 0.8, out = '';
+            for (let k = 0; k < 14; k++) {
+                const h = Math.round(im.naturalHeight * w / im.naturalWidth);
+                const cv = document.createElement('canvas');
+                cv.width = w; cv.height = h;
+                const ctx = cv.getContext('2d');
+                ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+                ctx.drawImage(im, 0, 0, w, h);
+                out = cv.toDataURL('image/jpeg', q);
+                if (out.length <= maxChars) break;
+                if (q > 0.55) q -= 0.1; else w = Math.round(w * 0.8);
+            }
+            resolve(out.length <= maxChars ? out : '');
+        };
+        im.onerror = () => resolve('');
+        im.src = src;
+    });
+}
+function mkBody() {
+    return `${mk.format} ${mk.cards.length}장 · 스타일: ${mk.style} · 근거: ${mk.ids.join(', ')}
+AI가 만든 이미지입니다 (문구: ${GEMINI_MODELS.text}, 그림: ${GEMINI_MODELS.image}). 그림 속 글자와 내용은 교수님이 확인해 주세요. 저장본은 화질을 줄인 것입니다.
+${mk.note ? `조교 메모: ${mk.note}\n` : ''}
+${mk.cards.map((c, i) => `[${i + 1}장] ${c.heading}\n${c.body}\n근거: ${c.sources.join(', ') || '-'}\n상태: ${c.status || ''}`).join('\n\n')}`;
+}
+async function saveMk() {
+    if (!mk.cards.some((c) => c.img)) { mk.saveMsg = '그린 이미지가 없어 Output에 저장하지 않았습니다.'; mk.saveErr = true; return; }
+    try {
+        const budget = Math.floor(OUTPUT_IMAGE_BUDGET / mk.cards.length);
+        for (const c of mk.cards) if (c.img && !c.small) c.small = await shrinkImage(c.img, budget);
+        const data = {
+            title: `${mk.format}: ${mk.title}`,
+            type: mk.format === '카드뉴스' ? '카드뉴스 이미지' : '수업 슬라이드 이미지',
+            body: mkBody(), sourceIds: mk.ids, images: mk.cards.map((c) => c.small || ''),
+            meta: { assistantModel: GEMINI_MODELS.text, imageModel: GEMINI_MODELS.image, format: mk.format, style: mk.style },
+            updatedAt: serverTimestamp()
+        };
+        if (mk.docRef) await setDoc(mk.docRef, data, { merge: true });
+        else mk.docRef = await addDoc(collection(db, 'knowledge_output'), { ...data, createdAt: serverTimestamp() });
+        mk.saved = true; mk.saveErr = false;
+        mk.saveMsg = '결과물(Output)에 자동 저장했습니다. 저장본은 화질을 줄인 것이니, 원본은 각 장의 [원본 내려받기]로 받아 두세요.';
+        loadOutput();
+    } catch (e) { mk.saveErr = true; mk.saveMsg = `Output에 저장하지 못했습니다: ${e.message}`; }
+}
+
+// 결과물 카드에 저장된 이미지 미리보기 (누르면 내려받기)
+function imageThumbs(images, title) {
+    const box = el('div', { cls: 'thumbs' });
+    images.forEach((src, i) => {
+        if (!/^data:image\/(png|jpeg|webp);base64,/.test(String(src))) return;
+        const a = el('a');
+        a.href = src; a.download = `${title || '이미지'}-${i + 1}.jpg`; a.title = '내려받기';
+        const im = el('img');
+        im.src = src; im.alt = `${i + 1}장`;
+        a.appendChild(im);
+        box.appendChild(a);
+    });
+    return box;
+}
 </script>
 </body>
 </html>
